@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AUDIO } from "@/lib/audio-manifest";
 import { speakable } from "@/lib/pinyin";
+import { ZH_CHAR, zhOf } from "@/lib/zh";
 
 type SpeechApi = {
   /** Lit un texte chinois (coupe ce qui est en cours). */
@@ -20,7 +21,7 @@ const RATE_KEY = "zhfr-rate";
 
 /** Fichier audio enregistré (voix de Taïwan) pour ce texte, ou null. */
 function audioUrl(text: string): string | null {
-  const id = AUDIO[speakable(text).trim()];
+  const id = AUDIO[speakable(text).trim()] ?? AUDIO[speakable(zhOf(text))];
   return id ? `/audio/zh/${id}.mp3` : null;
 }
 
@@ -30,6 +31,7 @@ export function SpeechProvider({ children }: { children: React.ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // Chaque nouvelle lecture invalide la précédente.
   const runRef = useRef(0);
+  const lastSayRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -56,6 +58,7 @@ export function SpeechProvider({ children }: { children: React.ReactNode }) {
 
   const stop = useCallback(() => {
     runRef.current++;
+    lastSayRef.current = Date.now();
     audioRef.current?.pause();
     try {
       speechSynthesis.cancel();
@@ -111,10 +114,51 @@ export function SpeechProvider({ children }: { children: React.ReactNode }) {
     [stop, playOne]
   );
 
+  // Toucher n'importe quel texte chinois le fait lire.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      // Un bouton ou une carte vient déjà de lire quelque chose : ne pas doubler.
+      if (Date.now() - lastSayRef.current < 400) return;
+      const target = e.target as Element | null;
+      if (!target || target.closest("input, textarea, select, [data-nosay]")) return;
+      if (String(window.getSelection() ?? "").length > 1) return;
+      const text = zhAt(e, target);
+      if (text) say(text);
+    };
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, [say]);
+
   // L'audio est intégré au site : une voix est toujours disponible.
   const hasVoice = true;
   const value = useMemo(() => ({ say, sayAll, rate, setRate, hasVoice }), [say, sayAll, rate, setRate]);
   return <SpeechContext.Provider value={value}>{children}</SpeechContext.Provider>;
+}
+
+/** Texte chinois sous le doigt : l'élément .zh entier, sinon le morceau de chinois touché dans une phrase. */
+function zhAt(e: MouseEvent, target: Element): string {
+  const el = target.closest(".zh");
+  if (el) return zhOf(el.textContent ?? "");
+  const doc = document as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null };
+  let node: Node | null = null;
+  let offset = 0;
+  if (doc.caretPositionFromPoint) {
+    const p = doc.caretPositionFromPoint(e.clientX, e.clientY);
+    if (p) [node, offset] = [p.offsetNode, p.offset];
+  } else if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (r) [node, offset] = [r.startContainer, r.startOffset];
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE) return "";
+  const t = node.textContent ?? "";
+  // Le point peut tomber juste avant ou juste après le caractère touché.
+  let i = ZH_CHAR.test(t[offset] ?? "") ? offset : ZH_CHAR.test(t[offset - 1] ?? "") ? offset - 1 : -1;
+  if (i < 0) return "";
+  let a = i;
+  let b = i + 1;
+  while (a > 0 && ZH_CHAR.test(t[a - 1])) a--;
+  while (b < t.length && ZH_CHAR.test(t[b])) b++;
+  return zhOf(t.slice(a, b));
 }
 
 export function useSpeech(): SpeechApi {

@@ -27,7 +27,7 @@ async def record(t: str, sem: asyncio.Semaphore) -> bool:
                 return True
             except Exception as e:  # network hiccup: retry
                 if attempt == 3:
-                    print("FAILED", t, e)
+                    print("FAILED", ascii(t), type(e).__name__)
                 await asyncio.sleep(1 + attempt * 2)
     return False
 
